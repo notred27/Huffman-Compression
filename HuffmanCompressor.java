@@ -40,6 +40,13 @@ class HuffmanCompressor {
 
         HashMap<Character, String> codes = generateCodes(new HashMap<>(encodings.size()), root, "");
 
+        // A file with only one distinct character gets an empty code, so give it a 1-bit code instead
+        for (char key : codes.keySet()) {
+            if (codes.get(key).isEmpty()) {
+                codes.put(key, "0");
+            }
+        }
+
         createFreqFile(codesFilepath, codes);
 
         encodeFile(srcFilepath, resFilepath, codes);
@@ -75,17 +82,23 @@ class HuffmanCompressor {
             try (BufferedInputStream inputStream = new BufferedInputStream(new FileInputStream(encodedFile))) {
                 // fr.read(result , result.length);
 
-                byte[] fileBytes = new byte[inputStream.available()];
+                byte[] fileBytes = inputStream.readAllBytes();
 
-                // Read the entire file into the byte array
-                inputStream.read(fileBytes);
+                if (fileBytes.length < 4) {
+                    System.err.println("Encoded file is missing its header.");
+                    return;
+                }
 
-                for (int i = 0; i < fileBytes.length; i++) {
+                // Header: the number of characters to decode
+                int remaining = ((fileBytes[0] & 0xFF) << 24) | ((fileBytes[1] & 0xFF) << 16)
+                        | ((fileBytes[2] & 0xFF) << 8) | (fileBytes[3] & 0xFF);
+
+                for (int i = 4; i < fileBytes.length && remaining > 0; i++) {
                     // System.out.print(fileBytes[i] + " ");
 
                     String bits = String.format("%8s", Integer.toBinaryString(fileBytes[i] & 0xFF)).replace(' ', '0');  //TMP 
 
-                    for (int j = 0; j < bits.length(); j++) {    // Could replace this with just 8...
+                    for (int j = 0; j < bits.length() && remaining > 0; j++) {    // Stops before the padding bits
                         codeBuffer += bits.charAt(j);
 
                         if (codes.get(codeBuffer) != null) {
@@ -93,6 +106,7 @@ class HuffmanCompressor {
 
                             writer.write(codes.get(codeBuffer));
                             codeBuffer = "";
+                            remaining--;
                         }
                     }
                 }
@@ -142,9 +156,26 @@ class HuffmanCompressor {
     public static void encodeFile(String inputFile, String outputFile, HashMap<Character, String> codes) {
         String byteBuffer = "";
 
+        // Count the characters first, so the decoder knows where the data ends
+        // and doesn't read the padding bits in the last byte as characters.
+        int charCount = 0;
+        try (FileReader counter = new FileReader(inputFile)) {
+            while (counter.read() != -1) {
+                charCount++;
+            }
+        } catch (IOException e) {
+            System.err.println("Exception parsing input file.");
+            return;
+        }
+
         try (FileReader reader = new FileReader(inputFile)) {
 
             try (BufferedOutputStream outStream = new BufferedOutputStream(new FileOutputStream(outputFile))) {
+
+                // Header: the number of characters, as a 4-byte big-endian integer
+                for (int shift = 24; shift >= 0; shift -= 8) {
+                    outStream.write((charCount >>> shift) & 0xFF);
+                }
 
                 int character;
                 while ((character = reader.read()) != -1) {
@@ -237,10 +268,10 @@ class HuffmanCompressor {
     public static Node generateHuffmanTree(HashMap<Character, Node> encodings) {
         // Create Priority Queue
         NodeComparator comparator = new NodeComparator();
-        PriorityQueue<Node> q = new PriorityQueue<>(encodings.size(), comparator);
+        PriorityQueue<Node> q = new PriorityQueue<>(Math.max(1, encodings.size()), comparator);
         q.addAll(encodings.values());
 
-        while (q.size() != 1) {
+        while (q.size() > 1) {
             // Get the two nodes with smallest frequency
             Node a = q.poll();
             Node b = q.poll();
